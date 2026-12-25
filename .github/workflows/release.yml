@@ -1,0 +1,60 @@
+name: Release postcode datasets
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 1 * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: postcode-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download and process GeoNames archives
+        run: |
+          python3 scripts/download.py
+          python3 scripts/process.py
+
+      - name: Build and verify release assets
+        shell: bash
+        run: |
+          version="$(date -u +%Y.%m.%d)-${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          python3 scripts/manifest.py --version "$version"
+          cd data/processed
+          sha256sum --check checksums.sha256
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Publish GitHub release
+        working-directory: data/processed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
+          Postal coordinates from [GeoNames](https://www.geonames.org/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+          Postcodes are normalized, filtered, deduplicated by location and compressed by country. NL, GB and CA use full postcode files. Coordinates may be approximate.
+
+          UK data attribution follows the [GeoNames source notes](https://download.geonames.org/export/zip/readme.txt).
+          NOTES
+          curl -fsSL --retry 3 https://download.geonames.org/export/zip/readme.txt -o "$RUNNER_TEMP/source.txt"
+          grep -i 'Royal Mail' "$RUNNER_TEMP/source.txt" >> "$RUNNER_TEMP/notes.md"
+          gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Postcode data $VERSION" --notes-file "$RUNNER_TEMP/notes.md" \
+            --latest manifest.json checksums.sha256 [A-Z][A-Z].csv.gz
